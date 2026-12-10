@@ -351,15 +351,13 @@ export class MeshNode {
     return this.services.get(name) as API | undefined;
   }
 
-  /**
-   * Turn the mesh into a private/isolated one. With a passphrase set, every app
-   * payload (chat, trade, stream, game) is compacted + encrypted (gzip → AES-GCM)
-   * so only nodes sharing the passphrase can read it. Control traffic (hello/ping)
-   * stays clear so discovery still works. Pass null to go back to the open mesh.
-   */
+  /** Provision a mesh group key. Application payloads cannot use an open mesh. */
   setSecret(passphrase: string | null): void {
-    this.secure = passphrase ? createSecureChannel(passphrase) : null;
-    this.secretKey = passphrase || null;
+    if (!passphrase || !passphrase.trim()) {
+      throw new Error('mesh: an encryption key is required; plaintext mode is disabled');
+    }
+    this.secure = createSecureChannel(passphrase);
+    this.secretKey = passphrase;
   }
 
   /** Whether this node is on a private (encrypted) mesh. */
@@ -462,6 +460,12 @@ export class MeshNode {
       reply: opts.reply,
       body: opts.body,
     };
+    // Discovery is the only plaintext protocol. Fail before local delivery, caching
+    // or transmission, so callers never mistake a dropped message for success.
+    const isDiscovery = opts.type === HELLO || opts.type === BYE;
+    if (!isDiscovery && !this.secure) {
+      throw new Error('mesh: encryption key missing; application payload not sent');
+    }
     this.router.noteOwn(env.id);
 
     // Deliver our own broadcasts/publishes to local subscribers too, so a node
@@ -471,10 +475,10 @@ export class MeshNode {
       queueMicrotask(() => this.deliver(env, this.id, Date.now()));
     }
 
-    // On a private mesh, seal app payloads (gzip + AES-GCM) before they leave.
-    // Control traffic (hello/ping) stays clear so discovery keeps working.
-    const isControl = opts.type === HELLO || opts.type === BYE || opts.type === 'mesh.ping';
-    if (this.secure && !isControl) {
+    // Mandatory authenticated encryption for all application frames, including ping.
+    // Only discovery beacons remain plaintext.
+    const isControl = isDiscovery;
+    if (!isControl) {
       this.secure
         .seal(env.body)
         .then((sealed) => this.route({ ...env, enc: true, body: sealed }))
@@ -514,6 +518,8 @@ export class MeshNode {
     if (res.envelope && (res.deliver || res.forward)) {
       this.noteDirectActivity(res.envelope, fromPeer, now);
     }
+    if (res.deliver && !this.acceptWireEnvelope(res.deliver)) return;
+    if (res.forward && !this.acceptWireEnvelope(res.forward.env)) return;
     if (res.deliver) this.dispatch(res.deliver, fromPeer, now);
     if (res.forward) {
       const { env, plan } = res.forward;
@@ -534,6 +540,14 @@ export class MeshNode {
     peer.lastSeen = now;
   }
 
+  /** Reject plaintext/downgraded application traffic before delivery or relay. */
+  private acceptWireEnvelope(env: Envelope): boolean {
+    if (env.type === HELLO || env.type === BYE) {
+      return env.enc !== true && env.zip !== true;
+    }
+    return this.secure !== null && env.enc === true && env.zip !== true;
+  }
+
   private dispatch(env: Envelope, fromPeer: string, now: number): void {
     // Hello beacons drive peer discovery and never reach app handlers (always clear).
     if (env.type === HELLO) {
@@ -546,6 +560,7 @@ export class MeshNode {
       this.noteBye(env);
       return;
     }
+    if (!this.acceptWireEnvelope(env)) return;
     // Sealed payload: decrypt before delivery. Without the passphrase we can't read
     // it, so drop silently — that's the point of a private mesh.
     if (env.enc) {
