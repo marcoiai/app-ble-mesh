@@ -480,7 +480,7 @@ export class MeshNode {
     const isControl = isDiscovery;
     if (this.secure && !isControl) {
       this.secure
-        .seal(env.body)
+        .seal({ auth: this.authenticatedHeader(env), body: env.body })
         .then((sealed) => this.route({ ...env, enc: true, body: sealed }))
         .catch((err) => console.error('[mesh] seal failed', err));
     } else if (this.compress && !isControl && encodedSize(env.body) >= this.compressThreshold) {
@@ -515,7 +515,7 @@ export class MeshNode {
     const res = this.router.handle(frame, fromPeer, now);
     // Router exposes `envelope` for duplicates too. Only a new accepted frame
     // with a delivery/forward decision can provide fresh evidence of activity.
-    if (res.envelope && (res.deliver || res.forward)) {
+    if (res.envelope && this.acceptWireEnvelope(res.envelope) && (res.deliver || res.forward)) {
       this.noteDirectActivity(res.envelope, fromPeer, now);
     }
     if (res.deliver && !this.acceptWireEnvelope(res.deliver)) return;
@@ -538,6 +538,14 @@ export class MeshNode {
     // origin's presence nor a new direct route, even when the frame is unseen.
     if (env.path.length !== 1 || env.path[0] !== env.from) return;
     peer.lastSeen = now;
+  }
+
+  /** Bind immutable routing metadata to the AES-GCM authentication tag. */
+  private authenticatedHeader(env: Envelope): string {
+    return JSON.stringify([
+      env.v, env.id, env.type, env.from, env.to, env.channel ?? null,
+      env.ts, env.corr ?? null, env.reply ?? false,
+    ]);
   }
 
   /** Reject plaintext/downgraded application traffic before delivery or relay. */
@@ -566,8 +574,11 @@ export class MeshNode {
     if (env.enc) {
       if (!this.secure) return;
       this.secure
-        .open(env.body as JsonTransportEnvelope)
-        .then((body) => this.deliver({ ...env, enc: false, body }, fromPeer, now))
+        .open<{ auth: string; body: unknown }>(env.body as JsonTransportEnvelope)
+        .then((payload) => {
+          if (!payload || payload.auth !== this.authenticatedHeader(env)) return;
+          this.deliver({ ...env, enc: false, body: payload.body }, fromPeer, now);
+        })
         .catch(() => {}); // wrong passphrase / corrupt frame
       return;
     }
