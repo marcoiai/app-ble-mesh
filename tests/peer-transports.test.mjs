@@ -20,6 +20,7 @@ async function setup(t, options = {}) {
   const nodes = {}, carriers = {}, leaves = { A: [], B: [] };
   for (const id of ['A', 'B']) {
     const node = new MeshNode({ id, label: id, compress: false, heartbeatMs: 60000, storeMs: 0, ...options });
+    node.setSecret('shared-key-for-transport-regression-tests');
     nodes[id] = node;
     carriers[id] = {};
     for (const name of ['wifi', 'ble']) { const carrier = new TracedTransport(hubs[name], id); carriers[id][name] = carrier; node.addTransport(carrier); }
