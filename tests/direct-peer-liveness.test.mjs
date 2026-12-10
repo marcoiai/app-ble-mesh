@@ -28,6 +28,7 @@ async function setup(t, ids = ['A', 'B'], links = [['A', 'B']]) {
   const carriers = new Map();
   for (const id of ids) {
     const node = new MeshNode({ id, label: id, compress: false, storeMs: 0, heartbeatMs: 1000 });
+    node.setSecret('shared-key-for-transport-regression-tests');
     const carrier = new LoopbackTransport(hub, id);
     node.addTransport(carrier);
     nodes.set(id, node);
@@ -125,7 +126,7 @@ test('stored original envelopes arriving via another neighbour cannot refresh a 
     nodes.get('C').send('A', 'chat.say', { text: 'actual direct sender' });
     await flush();
   }
-  assert.equal(delivered, 5);
+  assert.equal(delivered, 0, 'forged plaintext frames must be rejected');
   assert.equal(a.knownPeers().some(peer => peer.id === 'B'), false);
   assert.ok(a.knownPeers().some(peer => peer.id === 'C'));
 });
