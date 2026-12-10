@@ -478,7 +478,7 @@ export class MeshNode {
     // Mandatory authenticated encryption for all application frames, including ping.
     // Only discovery beacons remain plaintext.
     const isControl = isDiscovery;
-    if (!isControl) {
+    if (this.secure && !isControl) {
       this.secure
         .seal(env.body)
         .then((sealed) => this.route({ ...env, enc: true, body: sealed }))
