@@ -406,8 +406,11 @@ export class MeshNode {
      * stays clear so discovery still works. Pass null to go back to the open mesh.
      */
     setSecret(passphrase) {
-        this.secure = passphrase ? createSecureChannel(passphrase) : null;
-        this.secretKey = passphrase || null;
+        if (!passphrase || !passphrase.trim()) {
+            throw new Error('mesh: an encryption key is required; plaintext mode is disabled');
+        }
+        this.secure = createSecureChannel(passphrase);
+        this.secretKey = passphrase;
     }
     /** Whether this node is on a private (encrypted) mesh. */
     get encrypted() {
@@ -491,6 +494,10 @@ export class MeshNode {
             reply: opts.reply,
             body: opts.body,
         };
+        const isDiscovery = opts.type === HELLO || opts.type === BYE;
+        if (!isDiscovery && !this.secure) {
+            throw new Error('mesh: encryption key missing; application payload not sent');
+        }
         this.router.noteOwn(env.id);
         // Deliver our own broadcasts/publishes to local subscribers too, so a node
         // sees what it sent on a channel it's subscribed to (e.g. chat echo). Uses the
@@ -500,10 +507,10 @@ export class MeshNode {
         }
         // On a private mesh, seal app payloads (gzip + AES-GCM) before they leave.
         // Control traffic (hello/ping) stays clear so discovery keeps working.
-        const isControl = opts.type === HELLO || opts.type === BYE || opts.type === 'mesh.ping';
+        const isControl = isDiscovery;
         if (this.secure && !isControl) {
             this.secure
-                .seal(env.body)
+                .seal({ auth: this.authenticatedHeader(env), body: env.body })
                 .then((sealed) => this.route({ ...env, enc: true, body: sealed }))
                 .catch((err) => console.error('[mesh] seal failed', err));
         }
@@ -538,9 +545,11 @@ export class MeshNode {
         const res = this.router.handle(frame, fromPeer, now);
         // Router exposes `envelope` for duplicates too. Only a new accepted frame
         // with a delivery/forward decision can provide fresh evidence of activity.
-        if (res.envelope && (res.deliver || res.forward)) {
+        if (res.envelope && this.acceptWireEnvelope(res.envelope) && (res.deliver || res.forward)) {
             this.noteDirectActivity(res.envelope, fromPeer, now);
         }
+        if (res.deliver && !this.acceptWireEnvelope(res.deliver)) return;
+        if (res.forward && !this.acceptWireEnvelope(res.forward.env)) return;
         if (res.deliver)
             this.dispatch(res.deliver, fromPeer, now);
         if (res.forward) {
@@ -565,6 +574,18 @@ export class MeshNode {
             return;
         peer.lastSeen = now;
     }
+    authenticatedHeader(env) {
+        return JSON.stringify([
+            env.v, env.id, env.type, env.from, env.to, env.channel ?? null,
+            env.ts, env.corr ?? null, env.reply ?? false,
+        ]);
+    }
+    acceptWireEnvelope(env) {
+        if (env.type === HELLO || env.type === BYE) {
+            return env.enc !== true && env.zip !== true;
+        }
+        return this.secure !== null && env.enc === true && env.zip !== true;
+    }
     dispatch(env, fromPeer, now) {
         // Hello beacons drive peer discovery and never reach app handlers (always clear).
         if (env.type === HELLO) {
@@ -577,6 +598,7 @@ export class MeshNode {
             this.noteBye(env);
             return;
         }
+        if (!this.acceptWireEnvelope(env)) return;
         // Sealed payload: decrypt before delivery. Without the passphrase we can't read
         // it, so drop silently — that's the point of a private mesh.
         if (env.enc) {
@@ -584,7 +606,10 @@ export class MeshNode {
                 return;
             this.secure
                 .open(env.body)
-                .then((body) => this.deliver({ ...env, enc: false, body }, fromPeer, now))
+                .then((payload) => {
+                    if (!payload || payload.auth !== this.authenticatedHeader(env)) return;
+                    this.deliver({ ...env, enc: false, body: payload.body }, fromPeer, now);
+                })
                 .catch(() => { }); // wrong passphrase / corrupt frame
             return;
         }
