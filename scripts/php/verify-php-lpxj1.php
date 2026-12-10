@@ -18,8 +18,16 @@ foreach (["LPXJ\x02", "LPXJ\x01\xFF", "LPXJ\x01\xFF\xFE"] as $bad) {
     try { LevelPackSoapDecoder::decode($bad); throw new RuntimeException('Invalid packet accepted'); }
     catch (UnexpectedValueException $expected) {}
 }
+// The synthetic fixture is smaller than 1024 B. Set the cap below the
+// *actual* decoded length, otherwise the limit is not supposed to trigger.
+$tooSmallLimit = strlen($original) - 1;
+if ($tooSmallLimit < 0) throw new RuntimeException('Empty fixture cannot test size limit');
 try {
-    LevelPackSoapDecoder::decode($packed, 1024);
+    LevelPackSoapDecoder::decode($packed, $tooSmallLimit);
     throw new RuntimeException('Output size limit not enforced');
 } catch (LengthException $expected) {}
+// The exact source length must still be accepted (no off-by-one).
+if (LevelPackSoapDecoder::decode($packed, strlen($original)) !== $original) {
+    throw new RuntimeException('Exact output limit rejected or corrupted valid payload');
+}
 printf("Java -> PHP roundtrip: PASS | source: %d bytes | packed: %d bytes | PHP decode: %.2f ms | SHA-256 matched\n", strlen($original), strlen($packed), $elapsed);
